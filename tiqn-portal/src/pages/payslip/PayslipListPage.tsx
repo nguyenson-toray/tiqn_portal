@@ -9,7 +9,7 @@ import type { PayslipPeriodsData, PayslipPeriodItem } from "@/api/types";
 import { chatAtom, isReadOnlyAtom } from "@/store/auth";
 import { payslipCacheAtom, viewedPayslipPeriodsAtom } from "@/store/data";
 import { useAsyncAction } from "@/hooks/useApi";
-import { formatDateShort, formatDate } from "@/utils/format";
+import { formatDate } from "@/utils/format";
 import BottomNav from "@/components/BottomNav";
 import ErrorState from "@/components/ErrorState";
 import { PayslipListSkeleton } from "@/components/Skeleton";
@@ -212,12 +212,12 @@ const PeriodCard: React.FC<PeriodCardProps> = ({ item, viewed, onTap }) => {
           </Box>
 
           <Text size="xxSmall" className="text-gray-400 mt-0.5">
-            {formatDateShort(item.period_from)} – {formatDate(item.period_to)}
+            {formatDate(item.period_from)} – {formatDate(item.period_to)}
           </Text>
 
-          <Text size="xxSmall" className="text-gray-400 mt-1">
+          {/* <Text size="xxSmall" className="text-gray-400 mt-1">
             Phát hành {formatDate(item.published_on)}
-          </Text>
+          </Text> */}
         </Box>
 
         <Icon icon="zi-chevron-right" size={16} className="text-gray-400" />

@@ -6,11 +6,11 @@ import { openChat } from "zmp-sdk/apis";
 
 import * as api from "@/api/endpoints";
 import type { PayslipData, PayslipRow, PayslipSection, PayslipLine } from "@/api/types";
-import { chatAtom, configAtom, isReadOnlyAtom } from "@/store/auth";
+import { chatAtom, configAtom, employeeAtom, isReadOnlyAtom } from "@/store/auth";
 import { viewedPayslipPeriodsAtom } from "@/store/data";
 import { useAsyncAction } from "@/hooks/useApi";
 import { getCachedPayslip, setCachedPayslip } from "@/utils/payslipCache";
-import { formatCurrency, formatCurrencyRaw, formatDecimal, formatByUnit, formatDateShort } from "@/utils/format";
+import { formatCurrency, formatCurrencyRaw, formatDecimal, formatByUnit, formatDate } from "@/utils/format";
 import ErrorState from "@/components/ErrorState";
 import AppHeader from "@/components/AppHeader";
 import { PayslipDetailSkeleton } from "@/components/Skeleton";
@@ -38,6 +38,7 @@ const PayslipDetailPage: React.FC = () => {
   const contentVersion = locState?.content_version;
   const chat = useAtomValue(chatAtom);
   const config = useAtomValue(configAtom);
+  const employee = useAtomValue(employeeAtom);
   const isReadOnly = useAtomValue(isReadOnlyAtom);
 
   const [viewedPeriods, setViewedPeriods] = useAtom(viewedPayslipPeriodsAtom);
@@ -100,10 +101,11 @@ const PayslipDetailPage: React.FC = () => {
 
   const chatEnabled = !!chat && !isReadOnly;
   const [periodYear, periodMonth] = period ? period.split("-") : ["", ""];
-  const periodLabel = periodMonth && periodYear ? `Lương tháng ${parseInt(periodMonth, 10)}/${periodYear}` : "Phiếu lương";
-  const headerTitle = data
-    ? `${periodLabel}: ${formatDateShort(data.period_from)} – ${formatDateShort(data.period_to)}`
-    : periodLabel;
+  const periodLabel = periodMonth && periodYear ? `Kỳ lương tháng ${parseInt(periodMonth, 10)}/${periodYear}` : "Phiếu lương";
+  const headerTitle = periodLabel;
+  const periodRange = data
+    ? `${formatDate(data.period_from)} – ${formatDate(data.period_to)}`
+    : null;
   const hasRows = data?.rows && data.rows.length > 0;
 
   // Apply client-side zero filtering
@@ -114,6 +116,13 @@ const PayslipDetailPage: React.FC = () => {
   return (
     <Page className="flex flex-col h-full bg-gray-50">
       <AppHeader title={headerTitle} showBack />
+
+      {/* Period range — visually extends header */}
+      {periodRange && (
+        <Box className="bg-gradient-to-r from-[#006AF5] to-[#0050C8] px-4 pb-2 -mt-px">
+          <Text size="xxSmall" className="text-blue-200 pl-8">{periodRange}</Text>
+        </Box>
+      )}
 
       {loading && !data && (
         <PayslipDetailSkeleton />
@@ -149,6 +158,22 @@ const PayslipDetailPage: React.FC = () => {
 
       {data && (
         <div className="flex-1 overflow-auto pb-4">
+
+          {/* Employee info */}
+          {employee && (
+            <Box className="mx-4 mt-3 bg-white rounded-xl border border-gray-100 px-3 py-2.5">
+              <Box className="flex items-baseline justify-between">
+                <Text size="small" className="font-semibold text-gray-800">{employee.full_name}</Text>
+                <Text size="xSmall" className="text-gray-500 ml-2 flex-shrink-0">{employee.employee_id}</Text>
+              </Box>
+              {(employee.section || employee.group || employee.designation) && (
+                <Text size="xxSmall" className="text-gray-400 mt-0.5">
+                  {[employee.section, employee.group, employee.designation].filter(Boolean).join(" · ")}
+                </Text>
+              )}
+            </Box>
+          )}
+
           {/* Net pay + toggle */}
           <Box className="mx-4 mt-3 bg-[#006AF5] rounded-xl px-3 py-2.5 flex items-center gap-2">
             <Text size="small" className="text-blue-100 font-semibold flex-shrink-0">Thực lĩnh</Text>
