@@ -319,6 +319,26 @@ const HomePage: React.FC = () => {
           </Box>
         )}
 
+        {/* §10.4 — Payslip response reminder */}
+        {home?.latest_payslip?.response?.needs_action && home.latest_payslip.response.reminder && (
+          <button
+            type="button"
+            className="w-full text-left bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex gap-3 active:bg-red-100"
+            onClick={() => {
+              const lp = home.latest_payslip!;
+              navigate(`/payslip/${lp.period}`, {
+                state: { published_on: lp.published_at, content_version: lp.content_version },
+              });
+            }}
+          >
+            <Text className="text-red-500 text-base leading-none mt-0.5">!</Text>
+            <Text size="small" className="text-red-800 flex-1 whitespace-pre-line">
+              {home.latest_payslip.response.reminder}
+            </Text>
+            <Icon icon="zi-chevron-right" size={16} className="text-red-400 flex-shrink-0 mt-0.5" />
+          </button>
+        )}
+
         {/* OA Status + Follow */}
         <Box className="bg-white rounded-xl p-4 shadow-sm">
           <Box className="flex items-center justify-between">

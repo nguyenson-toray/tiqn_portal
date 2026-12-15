@@ -122,6 +122,8 @@ export interface Features {
   explanation_create: boolean;
   notifications: boolean;
   oa_invite: boolean;
+  /** @since 1.14.0 — payslip confirmation (ĐÚNG / CÓ THẮC MẮC) */
+  payslip_response?: boolean;
 }
 
 // --- Link Employee Request ---
@@ -240,7 +242,11 @@ export interface HomeData {
     provisional: boolean;
   } | null;
   overtime: { period: string; hours: number; source: "ERP" } | null;
-  latest_payslip: { period: string; label: string; published_on: string; published_at: string; content_version?: string } | null;
+  latest_payslip: {
+    period: string; label: string; published_on: string; published_at: string; content_version?: string;
+    /** @since 1.14.0 */
+    response?: PayslipResponseSummary | null;
+  } | null;
   notifications: {
     unread: number;
     latest: NotificationItem | null;
@@ -554,6 +560,14 @@ export interface OvertimeData {
 
 // --- Payslip (§10) ---
 
+/** @since 1.14.0 — lightweight response status in list/home (not cached with payslip) */
+export interface PayslipResponseSummary {
+  status: "CONFIRMED" | "QUESTIONED" | null;
+  can_confirm: boolean;
+  needs_action: boolean;
+  reminder: string | null;
+}
+
 export interface PayslipPeriodItem {
   period: string;
   label: string;
@@ -565,6 +579,8 @@ export interface PayslipPeriodItem {
   is_new: boolean;
   /** @since 1.9.0 — changes when HR re-applies labels */
   content_version?: string;
+  /** @since 1.14.0 — ĐÚNG / CÓ THẮC MẮC status; null when feature disabled */
+  response?: PayslipResponseSummary | null;
 }
 
 export interface PayslipPeriodsData {
@@ -628,4 +644,30 @@ export interface PayslipData {
   rows?: PayslipRow[];
   /** @deprecated Use rows instead (from 1.3.0) */
   sections: PayslipSection[];
+}
+
+// --- Payslip Response / Confirmation (§10.4, since 1.14.0) ---
+
+export interface PayslipResponseData {
+  period: string;
+  published_on: string;
+  status: "CONFIRMED" | "QUESTIONED" | null;
+  prompt: string | null;
+  can_confirm: boolean;
+  can_question: boolean;
+  needs_action: boolean;
+  deadline: string | null;
+  confirmation: {
+    statement: string;
+    confirmed_on: string | null;
+    signature_url: string | null;
+  };
+  questioned_on: string | null;
+  chat: ChatTarget;
+}
+
+export interface MarkViewedResult {
+  recorded: boolean;
+  reason: string | null;
+  first_viewed_on: string;
 }

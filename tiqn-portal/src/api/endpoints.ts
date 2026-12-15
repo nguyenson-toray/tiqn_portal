@@ -23,6 +23,8 @@ import type {
   OvertimeData,
   PayslipPeriodsData,
   PayslipData,
+  PayslipResponseData,
+  MarkViewedResult,
 } from "./types";
 
 // §6 — Config & Auth
@@ -319,10 +321,61 @@ export function getPayslipPeriods(params?: { year?: number }) {
   });
 }
 
-export function getPayslip(period: string, include_zero: 0 | 1 = 1) {
+export function getPayslip(period: string, include_zero: 0 | 1 = 1, defer_view?: 0 | 1) {
   return request<PayslipData>({
     method: "POST",
     endpoint: "get_payslip",
-    params: { period, include_zero },
+    params: { period, include_zero, ...(defer_view ? { defer_view } : {}) },
+  });
+}
+
+// §10.4 — Payslip Response / Confirmation (since 1.14.0)
+
+export function getPayslipResponse(period: string) {
+  return request<PayslipResponseData>({
+    method: "GET",
+    endpoint: "get_payslip_response",
+    params: { period },
+  });
+}
+
+export function confirmPayslip(params: {
+  period: string;
+  published_on: string;
+  agreed: 1;
+  signature: string;
+  signed_at: string;
+  client_request_id: string;
+}) {
+  return request<PayslipResponseData>({
+    method: "POST",
+    endpoint: "confirm_payslip",
+    params,
+  });
+}
+
+export function askPayslipQuestion(params: {
+  period: string;
+  published_on: string;
+  asked_at: string;
+  client_request_id: string;
+}) {
+  return request<PayslipResponseData>({
+    method: "POST",
+    endpoint: "ask_payslip_question",
+    params,
+  });
+}
+
+export function markPayslipViewed(params: {
+  period: string;
+  published_on: string;
+  viewed_at: string;
+  client_request_id?: string;
+}) {
+  return request<MarkViewedResult>({
+    method: "POST",
+    endpoint: "mark_payslip_viewed",
+    params,
   });
 }

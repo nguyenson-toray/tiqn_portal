@@ -186,17 +186,22 @@ interface PeriodCardProps {
 const PeriodCard: React.FC<PeriodCardProps> = ({ item, viewed, onTap }) => {
   const month = item.period.split("-")[1];
   const showNew = item.is_new && !viewed;
+  const resp = item.response;
 
   return (
     <Box
-      className="bg-white rounded-xl p-4 border border-gray-100 active:bg-gray-50 cursor-pointer"
+      className="bg-white rounded-xl p-4 border border-gray-100 active:bg-gray-50 cursor-pointer relative"
       onClick={onTap}
     >
       <Box className="flex items-center gap-3">
-        <div className="w-12 h-12 rounded-full bg-blue-50 flex items-center justify-center flex-shrink-0">
+        <div className="w-12 h-12 rounded-full bg-blue-50 flex items-center justify-center flex-shrink-0 relative">
           <Text size="large" className="font-bold text-[#006AF5]">
             {parseInt(month, 10)}
           </Text>
+          {/* Red dot — needs action */}
+          {resp?.needs_action && (
+            <span className="absolute -top-0.5 -right-0.5 w-3 h-3 bg-red-500 rounded-full border-2 border-white" />
+          )}
         </div>
 
         <Box className="flex-1 min-w-0">
@@ -209,15 +214,19 @@ const PeriodCard: React.FC<PeriodCardProps> = ({ item, viewed, onTap }) => {
                 Mới
               </span>
             )}
+            {resp?.status === "CONFIRMED" && (
+              <span className="text-green-600 text-xs font-semibold">✓</span>
+            )}
+            {resp?.status === "QUESTIONED" && (
+              <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-700">
+                Đang thắc mắc
+              </span>
+            )}
           </Box>
 
           <Text size="xxSmall" className="text-gray-400 mt-0.5">
             {formatDate(item.period_from)} – {formatDate(item.period_to)}
           </Text>
-
-          {/* <Text size="xxSmall" className="text-gray-400 mt-1">
-            Phát hành {formatDate(item.published_on)}
-          </Text> */}
         </Box>
 
         <Icon icon="zi-chevron-right" size={16} className="text-gray-400" />

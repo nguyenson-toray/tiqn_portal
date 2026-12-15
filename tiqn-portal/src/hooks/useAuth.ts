@@ -6,6 +6,7 @@ import { setToken } from "@/api/client";
 import * as api from "@/api/endpoints";
 import { enableMock, isMockEnabled } from "@/api/mock";
 import { loadPayslipCache, clearPayslipCache } from "@/utils/payslipCache";
+import { loadRequestQueue, clearRequestQueue } from "@/utils/requestQueue";
 import {
   tokenAtom,
   employeeAtom,
@@ -89,6 +90,7 @@ export function useAuth() {
     try {
       await loadConfig();
       await loadPayslipCache();
+      await loadRequestQueue();
 
       // Check for stored token
       let storedToken: string | null = null;
@@ -190,6 +192,7 @@ export function useAuth() {
       await removeStorage({ keys: [STORAGE_KEY] });
     } catch { /* ignore */ }
     await clearPayslipCache();
+    await clearRequestQueue();
   }, [setTokenState, setEmployee, setAccess, setMaskedPhone, setOa, setChat, setZaloAvatar, setLoginMethod, store]);
 
   return { initAuth, loadConfig, saveSession, clearSession, authLoading };

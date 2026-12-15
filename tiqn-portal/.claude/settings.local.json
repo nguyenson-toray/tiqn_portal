@@ -7,7 +7,10 @@
       "Bash(npx zmp:*)",
       "Bash(npx tsc:*)",
       "Bash(npm install:*)",
-      "Bash(ls \"d:\\\\03.Dev\\\\01.Project\\\\07.Zalo Mini App\\\\tiqn_portal\\\\tiqn-portal\"/.env*)"
+      "Bash(ls \"d:\\\\03.Dev\\\\01.Project\\\\07.Zalo Mini App\\\\tiqn_portal\\\\tiqn-portal\"/.env*)",
+      "WebFetch(domain:docs.zaloplatforms.com)",
+      "WebFetch(domain:mini.zalo.me)",
+      "WebFetch(domain:miniapp.zaloplatforms.com)"
     ]
   }
 }

@@ -5,12 +5,13 @@ import { Box, Icon, Page, Text } from "zmp-ui";
 import { openChat } from "zmp-sdk/apis";
 
 import * as api from "@/api/endpoints";
-import type { PayslipData, PayslipRow, PayslipSection, PayslipLine } from "@/api/types";
+import type { PayslipData, PayslipResponseData, PayslipRow, PayslipSection, PayslipLine } from "@/api/types";
 import { chatAtom, configAtom, employeeAtom, isReadOnlyAtom } from "@/store/auth";
 import { viewedPayslipPeriodsAtom } from "@/store/data";
 import { useAsyncAction } from "@/hooks/useApi";
-import { getCachedPayslip, setCachedPayslip } from "@/utils/payslipCache";
+import { getCachedPayslip, setCachedPayslip, removeCachedPayslip } from "@/utils/payslipCache";
 import { formatCurrency, formatCurrencyRaw, formatDecimal, formatByUnit, formatDate } from "@/utils/format";
+import { enqueue, dequeue, processQueue, nowTimestamp } from "@/utils/requestQueue";
 import ErrorState from "@/components/ErrorState";
 import AppHeader from "@/components/AppHeader";
 import { PayslipDetailSkeleton } from "@/components/Skeleton";
@@ -43,18 +44,42 @@ const PayslipDetailPage: React.FC = () => {
 
   const [viewedPeriods, setViewedPeriods] = useAtom(viewedPayslipPeriodsAtom);
 
+  // Feature flag
+  const payslipResponseEnabled = !!config?.features?.payslip_response;
+
   // Initial state from config: show_zero_lines=false → hide zeros; missing → show all
   const showZeroDefault = config?.payslip?.show_zero_lines ?? true;
   const [hideZero, setHideZero] = useState(!showZeroDefault);
   const [data, setData] = useState<PayslipData | null>(null);
   const fetchedRef = useRef(false);
 
+  // §10.4 — Payslip response state
+  const [responseData, setResponseData] = useState<PayslipResponseData | null>(null);
+  const [responseLoading, setResponseLoading] = useState(false);
+  const [showSignature, setShowSignature] = useState(false);
+  const [showQuestionConfirm, setShowQuestionConfirm] = useState(false);
+  const viewedMarkedRef = useRef(false);
+
   const { run: loadPayslip, loading, error } = useAsyncAction(
     useCallback(
-      (p: string) => api.getPayslip(p, 1),
-      [],
+      (p: string) => api.getPayslip(p, 1, payslipResponseEnabled ? 1 : undefined),
+      [payslipResponseEnabled],
     ),
   );
+
+  // Load payslip response data (lightweight, no caching)
+  const loadResponseData = useCallback(async () => {
+    if (!period || !payslipResponseEnabled) return;
+    setResponseLoading(true);
+    try {
+      const result = await api.getPayslipResponse(period);
+      setResponseData(result);
+    } catch {
+      // Silently fail — response UI just won't show
+    } finally {
+      setResponseLoading(false);
+    }
+  }, [period, payslipResponseEnabled]);
 
   const fetchData = useCallback(() => {
     if (!period || loading) return;
@@ -81,12 +106,56 @@ const PayslipDetailPage: React.FC = () => {
       if (cached) {
         setData(cached);
         setViewedPeriods((prev) => new Set(prev).add(period));
+        // Still load response data fresh
+        loadResponseData();
         return;
       }
     }
 
     fetchData();
+    loadResponseData();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Process queue on mount
+  useEffect(() => {
+    if (!payslipResponseEnabled) return;
+    processQueue((updatedPeriod) => {
+      if (updatedPeriod === period) {
+        // Payslip re-published — reload
+        fetchData();
+        loadResponseData();
+      }
+    });
+  }, [payslipResponseEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // mark_payslip_viewed — once per period per session when data is displayed
+  useEffect(() => {
+    if (!payslipResponseEnabled || !data || !period || viewedMarkedRef.current) return;
+    viewedMarkedRef.current = true;
+
+    const viewedAt = nowTimestamp();
+    const clientRequestId = crypto.randomUUID();
+    const pubOn = data.published_on || publishedOn;
+
+    enqueue("mark_payslip_viewed", {
+      period,
+      published_on: pubOn,
+      viewed_at: viewedAt,
+      client_request_id: clientRequestId,
+    }, clientRequestId).then(() => {
+      api.markPayslipViewed({ period, published_on: pubOn, viewed_at: viewedAt, client_request_id: clientRequestId })
+        .then((result) => {
+          if (!result.recorded && result.reason === "PAYSLIP_UPDATED") {
+            removeCachedPayslip(period);
+            fetchData();
+            loadResponseData();
+          }
+        })
+        .catch(() => { /* queue will retry */ });
+    });
+  }, [data, payslipResponseEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // --- Handlers ---
 
   const handleToggleZero = () => {
     setHideZero((prev) => !prev);
@@ -98,6 +167,60 @@ const PayslipDetailPage: React.FC = () => {
       openChat({ type: chat.type, id: chat.id, ...(msg ? { message: msg } : {}) });
     }
   };
+
+  const handleConfirmDone = (updated: PayslipResponseData) => {
+    setResponseData(updated);
+    setShowSignature(false);
+  };
+
+  // If already confirmed, show confirm dialog first; otherwise go straight
+  const handleQuestionClick = () => {
+    if (!responseData?.chat || !period) return;
+    if (isConfirmed) {
+      setShowQuestionConfirm(true);
+    } else {
+      doSendQuestion();
+    }
+  };
+
+  const doSendQuestion = () => {
+    if (!responseData?.chat || !period) return;
+    setShowQuestionConfirm(false);
+
+    // Open chat immediately
+    const c = responseData.chat;
+    const msg = c.message || undefined;
+    openChat({ type: c.type, id: c.id, ...(msg ? { message: msg } : {}) });
+
+    // Enqueue + fire API in background
+    const askedAt = nowTimestamp();
+    const clientRequestId = crypto.randomUUID();
+    const pubOn = data?.published_on || publishedOn;
+    enqueue("ask_payslip_question", {
+      period,
+      published_on: pubOn,
+      asked_at: askedAt,
+      client_request_id: clientRequestId,
+    }, clientRequestId).then(() => {
+      api.askPayslipQuestion({ period, published_on: pubOn, asked_at: askedAt, client_request_id: clientRequestId })
+        .then((result) => setResponseData(result))
+        .catch(() => { /* queue will retry */ });
+    });
+  };
+
+  const handleSignatureImgError = () => {
+    // Signature URL expired — reload response data for fresh URL
+    loadResponseData();
+  };
+
+  const handlePayslipUpdated = () => {
+    if (!period) return;
+    removeCachedPayslip(period);
+    fetchData();
+    loadResponseData();
+  };
+
+  // --- Derived ---
 
   const chatEnabled = !!chat && !isReadOnly;
   const [periodYear, periodMonth] = period ? period.split("-") : ["", ""];
@@ -112,6 +235,11 @@ const PayslipDetailPage: React.FC = () => {
   const displayRows = hasRows
     ? (hideZero ? filterZeroRows(data!.rows!) : data!.rows!)
     : null;
+
+  // Response UI logic
+  const showResponseUI = payslipResponseEnabled && responseData;
+  const isConfirmed = responseData?.status === "CONFIRMED";
+  const isExpired = !responseData?.can_confirm && !responseData?.can_question && !!responseData?.deadline;
 
   return (
     <Page className="flex flex-col h-full bg-gray-50">
@@ -174,6 +302,106 @@ const PayslipDetailPage: React.FC = () => {
             </Box>
           )}
 
+          {/* §10.4 — Response: prompt / confirmed / questioned (ĐẦU phiếu) */}
+          {showResponseUI && (
+            <Box className="mx-4 mt-3">
+              {/* === CONFIRMED === */}
+              {isConfirmed && responseData.confirmation.confirmed_on ? (
+                <Box className="bg-green-50 border border-green-200 rounded-xl px-3 py-2.5">
+                  <Box className="flex items-start gap-2">
+                    <Text className="text-green-600 text-base leading-none mt-0.5">✓</Text>
+                    <Box className="flex-1">
+                      <Text size="small" className="font-semibold text-green-800">
+                        Đã xác nhận lúc {formatDate(responseData.confirmation.confirmed_on.split(" ")[0])}
+                        {responseData.confirmation.confirmed_on.includes(" ") &&
+                          ` ${responseData.confirmation.confirmed_on.split(" ")[1].substring(0, 5)}`}
+                      </Text>
+                      {responseData.confirmation.signature_url && (
+                        <img
+                          src={responseData.confirmation.signature_url}
+                          alt="Chữ ký"
+                          className="mt-2 max-h-16 rounded border border-green-100"
+                          onError={handleSignatureImgError}
+                        />
+                      )}
+                    </Box>
+                  </Box>
+                </Box>
+              ) : responseData.status === "QUESTIONED" ? (
+                /* === QUESTIONED === */
+                <>
+                  <Box className="bg-red-50 border border-red-200 rounded-xl px-3 py-2.5">
+                    <Text size="xSmall" className="font-semibold text-red-700">Đang thắc mắc</Text>
+                    <Text size="xxSmall" className="text-red-800 mt-1">
+                      Bạn đã gửi thắc mắc. Sau khi được giải đáp, bấm ĐÚNG và ký để xác nhận phiếu lương.
+                    </Text>
+                  </Box>
+                  {(responseData.can_confirm || responseData.can_question) && (
+                    <Box className="mt-3 flex gap-6">
+                      {responseData.can_confirm && (
+                        <button
+                          type="button"
+                          className="flex-1 h-12 rounded-xl bg-green-600 active:bg-green-700 text-white font-bold text-sm uppercase tracking-wide"
+                          onClick={() => setShowSignature(true)}
+                        >
+                          ĐÚNG
+                        </button>
+                      )}
+                      {responseData.can_question && (
+                        <button
+                          type="button"
+                          className="flex-1 h-12 rounded-xl bg-red-600 active:bg-red-700 text-white font-bold text-sm uppercase tracking-wide"
+                          onClick={handleQuestionClick}
+                        >
+                          CÓ THẮC MẮC
+                        </button>
+                      )}
+                    </Box>
+                  )}
+                </>
+              ) : responseData.prompt ? (
+                /* === CHƯA TRẢ LỜI === */
+                <>
+                  <Box className="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2.5 flex gap-2">
+                    <Text className="text-blue-600 text-base leading-none mt-0.5">ℹ</Text>
+                    <Text size="small" className="text-blue-800 flex-1 whitespace-pre-line">
+                      {responseData.prompt}
+                    </Text>
+                  </Box>
+                  {(responseData.can_confirm || responseData.can_question) && (
+                    <Box className="mt-3 flex gap-6">
+                      {responseData.can_confirm && (
+                        <button
+                          type="button"
+                          className="flex-1 h-12 rounded-xl bg-green-600 active:bg-green-700 text-white font-bold text-sm uppercase tracking-wide"
+                          onClick={() => setShowSignature(true)}
+                        >
+                          ĐÚNG
+                        </button>
+                      )}
+                      {responseData.can_question && (
+                        <button
+                          type="button"
+                          className="flex-1 h-12 rounded-xl bg-red-600 active:bg-red-700 text-white font-bold text-sm uppercase tracking-wide"
+                          onClick={handleQuestionClick}
+                        >
+                          CÓ THẮC MẮC
+                        </button>
+                      )}
+                    </Box>
+                  )}
+                </>
+              ) : null}
+
+              {/* Expired message */}
+              {isExpired && (
+                <Text size="xSmall" className="text-gray-400 mt-2 text-center">
+                  Đã hết hạn phản hồi ({formatDate(responseData.deadline!)})
+                </Text>
+              )}
+            </Box>
+          )}
+
           {/* Net pay + toggle */}
           <Box className="mx-4 mt-3 bg-[#006AF5] rounded-xl px-3 py-2.5 flex items-center gap-2">
             <Text size="small" className="text-blue-100 font-semibold flex-shrink-0">Thực lĩnh</Text>
@@ -211,9 +439,312 @@ const PayslipDetailPage: React.FC = () => {
               <Text size="small" className="text-amber-900 whitespace-pre-wrap">{data.note}</Text>
             </Box>
           )}
+
+          {/* CONFIRMED: guidance + light question button at bottom */}
+          {showResponseUI && isConfirmed && responseData.can_question && (
+            <Box className="mx-4 mt-4">
+              <Text size="xxSmall" className="text-gray-400 text-center">
+                Bạn đã xác nhận phiếu lương này. Nếu phát hiện chưa đúng, bạn vẫn có thể bấm CÓ THẮC MẮC để trao đổi với phòng Nhân sự.
+              </Text>
+              <button
+                type="button"
+                className="w-full h-12 mt-3 rounded-xl border-2 border-red-500 bg-white active:bg-red-50 text-red-600 font-bold text-sm uppercase tracking-wide"
+                onClick={handleQuestionClick}
+              >
+                CÓ THẮC MẮC
+              </button>
+            </Box>
+          )}
         </div>
       )}
+
+      {/* Question confirmation dialog (only when already confirmed) */}
+      {showQuestionConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center px-6">
+          <div className="bg-white rounded-2xl w-full max-w-sm px-5 py-5">
+            <Text size="normal" className="font-bold text-gray-900">
+              Gửi thắc mắc về phiếu lương?
+            </Text>
+            <Text size="small" className="text-gray-600 mt-2">
+              Xác nhận trước đây của bạn sẽ được huỷ. Sau khi trao đổi xong với phòng Nhân sự, bạn mở lại phiếu, bấm ĐÚNG và ký xác nhận lại.
+            </Text>
+            <Box className="flex gap-3 mt-5">
+              <button
+                type="button"
+                className="flex-1 h-11 rounded-xl border border-gray-300 bg-white active:bg-gray-50 text-gray-700 font-semibold text-sm"
+                onClick={() => setShowQuestionConfirm(false)}
+              >
+                Huỷ
+              </button>
+              <button
+                type="button"
+                className="flex-1 h-11 rounded-xl bg-red-600 active:bg-red-700 text-white font-semibold text-sm"
+                onClick={doSendQuestion}
+              >
+                Gửi thắc mắc
+              </button>
+            </Box>
+          </div>
+        </div>
+      )}
+
+      {/* Signature modal */}
+      {showSignature && responseData && period && (
+        <SignatureModal
+          period={period}
+          publishedOn={data?.published_on || publishedOn}
+          statement={responseData.confirmation.statement}
+          onDone={handleConfirmDone}
+          onClose={() => setShowSignature(false)}
+          onPayslipUpdated={handlePayslipUpdated}
+        />
+      )}
     </Page>
+  );
+};
+
+// ===========================
+// Signature Modal (§10.4 §2)
+// ===========================
+
+interface SignatureModalProps {
+  period: string;
+  publishedOn: string;
+  statement: string;
+  onDone: (updated: PayslipResponseData) => void;
+  onClose: () => void;
+  onPayslipUpdated: () => void;
+}
+
+const SignatureModal: React.FC<SignatureModalProps> = ({
+  period, publishedOn, statement, onDone, onClose, onPayslipUpdated,
+}) => {
+  const [agreed, setAgreed] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [hasStrokes, setHasStrokes] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const isDrawingRef = useRef(false);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Setup canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.scale(dpr, dpr);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#000";
+    }
+  }, []);
+
+  const getPoint = (e: React.TouchEvent | React.MouseEvent) => {
+    const canvas = canvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const touch = "touches" in e ? e.touches[0] || e.changedTouches[0] : e;
+    return { x: (touch as any).clientX - rect.left, y: (touch as any).clientY - rect.top };
+  };
+
+  const startDraw = (e: React.TouchEvent | React.MouseEvent) => {
+    e.preventDefault();
+    isDrawingRef.current = true;
+    lastPointRef.current = getPoint(e);
+  };
+
+  const draw = (e: React.TouchEvent | React.MouseEvent) => {
+    if (!isDrawingRef.current) return;
+    e.preventDefault();
+    const ctx = canvasRef.current?.getContext("2d");
+    if (!ctx || !lastPointRef.current) return;
+    const point = getPoint(e);
+    ctx.beginPath();
+    ctx.moveTo(lastPointRef.current.x, lastPointRef.current.y);
+    ctx.lineTo(point.x, point.y);
+    ctx.stroke();
+    lastPointRef.current = point;
+    if (!hasStrokes) setHasStrokes(true);
+  };
+
+  const endDraw = () => {
+    isDrawingRef.current = false;
+    lastPointRef.current = null;
+  };
+
+  const clearCanvas = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setHasStrokes(false);
+  };
+
+  const handleSubmit = async () => {
+    if (!agreed || !hasStrokes || sending) return;
+    setErrorMsg(null);
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    // Export PNG data URL
+    const signature = canvas.toDataURL("image/png");
+    // Check size ≤ 300KB
+    const sizeBytes = Math.round((signature.length - "data:image/png;base64,".length) * 0.75);
+    if (sizeBytes > 300 * 1024) {
+      setErrorMsg("Chữ ký quá lớn, vui lòng ký lại đơn giản hơn.");
+      return;
+    }
+
+    const signedAt = nowTimestamp();
+    const clientRequestId = crypto.randomUUID();
+
+    // Enqueue first
+    await enqueue("confirm_payslip", {
+      period,
+      published_on: publishedOn,
+      agreed: 1,
+      signature,
+      signed_at: signedAt,
+      client_request_id: clientRequestId,
+    }, clientRequestId);
+
+    setSending(true);
+
+    try {
+      const result = await api.confirmPayslip({
+        period,
+        published_on: publishedOn,
+        agreed: 1,
+        signature,
+        signed_at: signedAt,
+        client_request_id: clientRequestId,
+      });
+
+      // Success — remove from queue
+      await dequeue(clientRequestId);
+
+      onDone(result);
+    } catch (err: any) {
+      if (err?.name === "ApiException") {
+        const code = err.code;
+        const field = err.field;
+        const reason = err.details?.reason;
+
+        // Remove from queue for terminal validation errors
+        await dequeue(clientRequestId);
+
+        if (code === "VALIDATION" && (field === "signature" || field === "agreed")) {
+          setErrorMsg(err.message || "Chữ ký không hợp lệ, vui lòng ký lại.");
+          clearCanvas();
+          setAgreed(false);
+        } else if (code === "VALIDATION" && reason === "PAYSLIP_UPDATED") {
+          setErrorMsg("Phiếu lương đã được cập nhật. Vui lòng xem lại và ký lại.");
+          setTimeout(() => {
+            onClose();
+            onPayslipUpdated();
+          }, 2000);
+        } else if (code === "VALIDATION" && reason === "RESPONSE_CLOSED") {
+          setErrorMsg(err.message || "Đã hết hạn phản hồi.");
+        } else {
+          setErrorMsg(err.message || "Có lỗi xảy ra.");
+        }
+      } else {
+        // Network error — keep in queue
+        setErrorMsg("Chưa gửi được, app sẽ tự gửi lại khi có mạng.");
+        setTimeout(() => onClose(), 2000);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const canSubmit = agreed && hasStrokes && !sending;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-end">
+      <div className="bg-white w-full rounded-t-2xl max-h-[90vh] overflow-auto">
+        {/* Header */}
+        <Box className="flex items-center justify-between px-4 pt-4 pb-2">
+          <Text size="large" className="font-bold text-gray-900">Xác nhận phiếu lương</Text>
+          <button type="button" onClick={onClose} className="p-1" aria-label="Đóng">
+            <Icon icon="zi-close" size={24} className="text-gray-400" />
+          </button>
+        </Box>
+
+        {/* Statement */}
+        <Box className="px-4 pb-3">
+          <Text size="small" className="text-gray-700 whitespace-pre-line">{statement}</Text>
+        </Box>
+
+        {/* Agreement checkbox */}
+        <Box className="px-4 pb-3">
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={agreed}
+              onChange={(e) => setAgreed(e.target.checked)}
+              className="mt-0.5 w-5 h-5 rounded border-gray-300 text-green-600 focus:ring-green-500"
+            />
+            <Text size="small" className="text-gray-800 font-medium">Tôi xác nhận</Text>
+          </label>
+        </Box>
+
+        {/* Signature canvas */}
+        <Box className="px-4 pb-2">
+          <Text size="xxSmall" className="text-gray-400 mb-1">Dùng ngón tay ký tên vào khung bên dưới</Text>
+          <div className="relative border-2 border-dashed border-gray-300 rounded-xl bg-white">
+            <canvas
+              ref={canvasRef}
+              className="w-full touch-none"
+              style={{ height: 160 }}
+              onTouchStart={startDraw}
+              onTouchMove={draw}
+              onTouchEnd={endDraw}
+              onMouseDown={startDraw}
+              onMouseMove={draw}
+              onMouseUp={endDraw}
+              onMouseLeave={endDraw}
+            />
+          </div>
+          <button
+            type="button"
+            className="mt-2 px-4 py-1.5 rounded-lg border border-gray-300 bg-gray-50 active:bg-gray-100 text-xs font-medium text-gray-600"
+            onClick={clearCanvas}
+          >
+            Ký lại
+          </button>
+        </Box>
+
+        {/* Error */}
+        {errorMsg && (
+          <Box className="px-4 pb-2">
+            <Text size="xSmall" className="text-red-600">{errorMsg}</Text>
+          </Box>
+        )}
+
+        {/* Submit */}
+        <Box className="px-4 pb-6 pt-2">
+          <button
+            type="button"
+            className={`w-full h-12 rounded-xl font-bold text-sm uppercase tracking-wide ${
+              canSubmit
+                ? "bg-green-600 active:bg-green-700 text-white"
+                : "bg-gray-200 text-gray-400 cursor-not-allowed"
+            }`}
+            onClick={handleSubmit}
+            disabled={!canSubmit}
+          >
+            {sending ? "Đang gửi…" : "GỬI"}
+          </button>
+        </Box>
+      </div>
+    </div>
   );
 };
 
